@@ -328,13 +328,35 @@ class UssdSession extends BaseModel
         $eventModel = new Event();
         $event = $eventModel->find($result['event_id']);
         
-        if (!$event || $event['status'] !== 'active') {
+        if (!$event || !$eventModel->canVote($event['id'])) {
             return $this->createResponse('Event is not active for voting.', true);
+        }
+
+        // The shortcode must belong to a tenant that is enabled on the dialed USSD code.
+        $dialedUssdCode = $sessionData['ussd_code'] ?? null;
+        if (!$dialedUssdCode && !empty($sessionData['service_code'])) {
+            $dialedUssdCode = \SmartCast\Helpers\UssdHelper::extractTenantCode($sessionData['service_code']);
+        }
+
+        $tenantModel = new Tenant();
+        $eventTenant = $tenantModel->find($event['tenant_id']);
+
+        if (
+            !$eventTenant ||
+            empty($eventTenant['ussd_enabled']) ||
+            empty($eventTenant['ussd_code']) ||
+            ($dialedUssdCode && (string) $eventTenant['ussd_code'] !== (string) $dialedUssdCode)
+        ) {
+            return $this->createResponse('Nominee code is not available on this USSD service.', true);
         }
         
         // Get category details
         $categoryModel = new Category();
         $category = $categoryModel->find($result['category_id']);
+
+        if (!$category) {
+            return $this->createResponse('Category is not available for voting.', true);
+        }
         
         // Store tenant_id from the event for transaction tracking
         $this->updateSessionColumns($sessionId, [
@@ -560,6 +582,12 @@ class UssdSession extends BaseModel
         if ($input == '0') {
             // Go back to contestant selection
             $sessionData = $this->getSessionData($sessionId);
+
+            if (empty($sessionData['contestants'])) {
+                $this->endSession($sessionId);
+                return $this->createResponse('Vote cancelled. Thank you for using BaronCast.', true);
+            }
+
             $this->updateSession($sessionId, self::STATE_SELECT_CONTESTANT);
             return $this->buildContestantMenu($sessionData['contestants']);
         }
@@ -648,6 +676,12 @@ class UssdSession extends BaseModel
         if ($input == '0') {
             // Go back to contestant selection
             $sessionData = $this->getSessionData($sessionId);
+
+            if (empty($sessionData['contestants'])) {
+                $this->endSession($sessionId);
+                return $this->createResponse('Vote cancelled. Thank you for using BaronCast.', true);
+            }
+
             $this->updateSession($sessionId, self::STATE_SELECT_CONTESTANT);
             return $this->buildContestantMenu($sessionData['contestants']);
         }

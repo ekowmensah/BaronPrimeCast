@@ -40,6 +40,21 @@ class UssdHelper
         $config = self::getConfig();
         return $config['base_code'];
     }
+
+    /**
+     * Check whether USSD is enabled globally.
+     */
+    public static function isEnabled()
+    {
+        $config = self::getConfig();
+        $enabled = $config['enabled'] ?? true;
+
+        if (is_string($enabled)) {
+            return filter_var($enabled, FILTER_VALIDATE_BOOLEAN);
+        }
+
+        return (bool) $enabled;
+    }
     
     /**
      * Format a full USSD code for a tenant

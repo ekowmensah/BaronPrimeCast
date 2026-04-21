@@ -1,0 +1,8 @@
+[21-Apr-2026 11:30:57 UTC] PHP Fatal error:  Uncaught Exception: Database connection failed: SQLSTATE[HY000] [1045] Access denied for user 'root'@'localhost' (using password: NO) in /home/menswebg/baroncast.mensweb.xyz/new/src/Core/Database.php:41
+Stack trace:
+#0 /home/menswebg/baroncast.mensweb.xyz/new/src/Core/Database.php(18): SmartCast\Core\Database->connect()
+#1 /home/menswebg/baroncast.mensweb.xyz/new/src/Core/Application.php(28): SmartCast\Core\Database->__construct()
+#2 /home/menswebg/baroncast.mensweb.xyz/new/src/Core/Application.php(20): SmartCast\Core\Application->initializeDatabase()
+#3 /home/menswebg/baroncast.mensweb.xyz/new/index.php(19): SmartCast\Core\Application->__construct()
+#4 {main}
+  thrown in /home/menswebg/baroncast.mensweb.xyz/new/src/Core/Database.php on line 41

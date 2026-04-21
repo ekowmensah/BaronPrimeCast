@@ -190,7 +190,7 @@ class VoteCompletionService
                 'category_id' => $vote['category_id'],
                 'receipt_number' => $this->generateReceiptNumber($transaction),
                 'amount' => $transaction['amount'],
-                'vote_count' => $vote['vote_count'],
+                'vote_count' => $vote['quantity'] ?? $vote['vote_count'] ?? 1,
                 'status' => 'issued',
                 'issued_at' => date('Y-m-d H:i:s'),
                 'created_at' => date('Y-m-d H:i:s')

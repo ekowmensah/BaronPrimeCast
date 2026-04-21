@@ -14,7 +14,7 @@ define('DB_CHARSET', 'utf8mb4');
 define('APP_NAME', 'BaronCast Voting System');
 define('APP_VERSION', '1.0.0');
 define('APP_URL', 'http://localhost/baronprimecast');
-define('APP_DEBUG', true);
+define('APP_DEBUG', false);
 
 // Security Configuration
 define('JWT_SECRET', 'your-jwt-secret-key-change-this');

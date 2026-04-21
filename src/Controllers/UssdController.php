@@ -74,6 +74,11 @@ class UssdController extends BaseController
                 error_log("USSD Error: Missing required parameters");
                 return $this->ussdResponse('Invalid USSD request. Please try again.', true, $sessionId);
             }
+
+            if (!UssdHelper::isEnabled()) {
+                error_log("USSD Error: USSD globally disabled");
+                return $this->ussdResponse('USSD voting is currently disabled.', true, $sessionId);
+            }
             
             // Extract tenant from service code
             $tenant = $this->getTenantFromServiceCode($serviceCode);
@@ -319,6 +324,7 @@ class UssdController extends BaseController
             
             if ($result['success']) {
                 error_log("USSD Fulfillment: Vote processed successfully - Transaction: {$transactionId}");
+                $this->ussdSession->updateSession($sessionId, UssdSession::STATE_SUCCESS);
                 
                 // Optional: Try to send callback to Hubtel (not required by API)
                 // This may fail if Hubtel doesn't use this endpoint
@@ -336,6 +342,7 @@ class UssdController extends BaseController
                 ]);
             } else {
                 error_log("USSD Fulfillment Error: Vote processing failed - " . $result['message']);
+                $this->ussdSession->updateSession($sessionId, UssdSession::STATE_ERROR);
                 
                 // Optional: Try to send failure callback
                 $this->sendFulfillmentCallback($sessionId, $orderId, 'failed', $result['message']);
@@ -363,33 +370,61 @@ class UssdController extends BaseController
      */
     private function processVoteFulfillment($transactionId, $orderId, $orderInfo, $voteCountFromSession = null)
     {
+        $transactionModel = new \SmartCast\Models\Transaction();
+        $db = $transactionModel->getDatabase();
+        $startedTransaction = !$db->inTransaction();
+
         try {
-            $transactionModel = new \SmartCast\Models\Transaction();
             $voteModel = new \SmartCast\Models\Vote();
+
+            if ($startedTransaction) {
+                $db->beginTransaction();
+            }
             
-            // Get transaction
-            $transaction = $transactionModel->find($transactionId);
+            // Lock this transaction so a retried callback cannot double-count votes.
+            $transaction = $db->selectOne(
+                "SELECT * FROM transactions WHERE id = :id FOR UPDATE",
+                ['id' => $transactionId]
+            );
+
             if (!$transaction) {
                 throw new \Exception('Transaction not found');
+            }
+
+            $existingVote = $voteModel->getByTransactionId($transactionId);
+            if ($existingVote) {
+                if ($transaction['status'] !== 'success') {
+                    $transactionModel->update($transactionId, [
+                        'status' => 'success',
+                        'provider_reference' => $orderId
+                    ]);
+                }
+
+                if ($startedTransaction) {
+                    $db->commit();
+                }
+
+                error_log("USSD: Fulfillment retry ignored for transaction {$transactionId}; vote already exists");
+                return [
+                    'success' => true,
+                    'vote_id' => $existingVote['id'],
+                    'votes_cast' => $existingVote['quantity'] ?? $existingVote['vote_count'] ?? 1,
+                    'idempotent' => true
+                ];
             }
             
             // Update transaction with payment info
             $transactionModel->update($transactionId, [
                 'status' => 'success',
-                'provider_reference' => $orderId,
-                'payment_details' => json_encode($orderInfo)
+                'provider_reference' => $orderId
             ]);
             
             // Get vote count - same logic as web voting
             $bundleModel = new \SmartCast\Models\VoteBundle();
-            $bundle = $bundleModel->find($transaction['bundle_id']);
-            
-            if (!$bundle) {
-                throw new \Exception('Bundle not found');
-            }
+            $bundle = !empty($transaction['bundle_id']) ? $bundleModel->find($transaction['bundle_id']) : null;
             
             // Check if transaction amount matches bundle price
-            if (abs($transaction['amount'] - $bundle['price']) < 0.01) {
+            if ($bundle && abs($transaction['amount'] - $bundle['price']) < 0.01) {
                 // Amount matches bundle price - this is a regular bundle purchase
                 $voteCount = $bundle['votes'];
                 error_log("USSD: Bundle purchase - using bundle votes: {$voteCount}");
@@ -410,12 +445,19 @@ class UssdController extends BaseController
             
             // Create revenue transaction for financial tracking
             $revenueModel = new \SmartCast\Models\RevenueTransaction();
-            $revenueModel->createRevenueTransaction(
-                $transactionId,
-                $transaction['tenant_id'],
-                $transaction['event_id'],
-                $transaction['amount']
+            $existingRevenue = $db->selectOne(
+                "SELECT id FROM revenue_transactions WHERE transaction_id = :transaction_id LIMIT 1",
+                ['transaction_id' => $transactionId]
             );
+
+            if (!$existingRevenue) {
+                $revenueModel->createRevenueTransaction(
+                    $transactionId,
+                    $transaction['tenant_id'],
+                    $transaction['event_id'],
+                    $transaction['amount']
+                );
+            }
             
             // Cast the votes
             $voteId = $voteModel->castVote(
@@ -428,6 +470,10 @@ class UssdController extends BaseController
             );
             
             error_log("USSD: Vote cast successfully - Vote ID: {$voteId}, Count: {$voteCount}");
+
+            if ($startedTransaction) {
+                $db->commit();
+            }
             
             // ✅ SEND SMS NOTIFICATION - Same as web voting
             error_log("USSD: Sending SMS notification for transaction: {$transactionId}");
@@ -450,6 +496,10 @@ class UssdController extends BaseController
             ];
             
         } catch (\Exception $e) {
+            if ($startedTransaction && $db->inTransaction()) {
+                $db->rollback();
+            }
+
             error_log("USSD Vote Processing Error: " . $e->getMessage());
             return [
                 'success' => false,
