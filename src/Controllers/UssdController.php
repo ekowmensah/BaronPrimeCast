@@ -53,9 +53,9 @@ class UssdController extends BaseController
             }
             
             // Check if this is a Service Fulfillment request (has OrderId)
-            if (isset($input['OrderId'])) {
+            if (isset($input['OrderId']) || isset($input['OrderID']) || isset($input['orderId'])) {
                 error_log("USSD: Detected Service Fulfillment request");
-                return $this->handleServiceFulfillment();
+                return $this->handleServiceFulfillment($input);
             }
             
             // Otherwise, it's a Service Interaction request (normal USSD flow)
@@ -271,23 +271,34 @@ class UssdController extends BaseController
      * Handle Service Fulfillment callback from Hubtel
      * Called after user completes payment
      */
-    public function handleServiceFulfillment()
+    public function handleServiceFulfillment($payload = null)
     {
         try {
-            // Get JSON payload from Hubtel
-            $rawInput = file_get_contents('php://input');
-            error_log("USSD Service Fulfillment Input: " . $rawInput);
-            
-            $payload = json_decode($rawInput, true);
-            
-            if (!$payload) {
-                error_log("USSD Fulfillment Error: Invalid JSON");
-                return $this->json(['success' => false, 'message' => 'Invalid payload'], 400);
+            if ($payload === null) {
+                // Get JSON payload from Hubtel
+                $rawInput = file_get_contents('php://input');
+                error_log("USSD Service Fulfillment Input: " . $rawInput);
+
+                $payload = json_decode($rawInput, true);
+
+                if (!$payload) {
+                    error_log("USSD Fulfillment Error: Invalid JSON");
+                    return $this->json(['success' => false, 'message' => 'Invalid payload'], 400);
+                }
+            } else {
+                error_log("USSD Service Fulfillment Payload: " . json_encode($payload));
             }
             
-            $sessionId = $payload['SessionId'] ?? null;
-            $orderId = $payload['OrderId'] ?? null;
-            $orderInfo = $payload['OrderInfo'] ?? null;
+            $sessionId = $payload['SessionId'] ?? $payload['SessionID'] ?? $payload['sessionId'] ?? null;
+            $orderId = $payload['OrderId'] ?? $payload['OrderID'] ?? $payload['orderId'] ?? null;
+            $orderInfo = $payload['OrderInfo'] ?? $payload['orderInfo'] ?? null;
+
+            if (is_string($orderInfo)) {
+                $decodedOrderInfo = json_decode($orderInfo, true);
+                if (json_last_error() === JSON_ERROR_NONE) {
+                    $orderInfo = $decodedOrderInfo;
+                }
+            }
             
             if (!$sessionId || !$orderId || !$orderInfo) {
                 error_log("USSD Fulfillment Error: Missing required fields");
@@ -295,10 +306,25 @@ class UssdController extends BaseController
             }
             
             // Check payment status
-            $paymentStatus = $orderInfo['Status'] ?? null;
-            $paymentInfo = $orderInfo['Payment'] ?? null;
+            $paymentStatus = strtolower((string)($orderInfo['Status'] ?? $orderInfo['status'] ?? $payload['Status'] ?? $payload['status'] ?? ''));
+            $paymentInfo = $orderInfo['Payment'] ?? $orderInfo['payment'] ?? null;
+
+            if (is_string($paymentInfo)) {
+                $decodedPaymentInfo = json_decode($paymentInfo, true);
+                if (json_last_error() === JSON_ERROR_NONE) {
+                    $paymentInfo = $decodedPaymentInfo;
+                }
+            }
+
+            $paymentSuccessful = in_array($paymentStatus, ['paid', 'success', 'successful'], true);
+            if (is_array($paymentInfo)) {
+                $rawSuccess = $paymentInfo['IsSuccessful'] ?? $paymentInfo['isSuccessful'] ?? $paymentInfo['successful'] ?? $paymentInfo['Success'] ?? null;
+                if ($rawSuccess !== null) {
+                    $paymentSuccessful = filter_var($rawSuccess, FILTER_VALIDATE_BOOLEAN);
+                }
+            }
             
-            if ($paymentStatus !== 'Paid' || !$paymentInfo || !$paymentInfo['IsSuccessful']) {
+            if (!in_array($paymentStatus, ['paid', 'success', 'successful'], true) || !$paymentSuccessful) {
                 error_log("USSD Fulfillment: Payment not successful - Status: {$paymentStatus}");
                 return $this->json(['success' => false, 'message' => 'Payment not successful'], 400);
             }
